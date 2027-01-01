@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- versionCode/versionName diisi otomatis oleh build.sh dari version.json. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.minz.render" android:versionCode="2" android:versionName="1.0.1">
+    package="com.minz.render" android:versionCode="@VERSION_CODE@" android:versionName="@VERSION_NAME@">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>

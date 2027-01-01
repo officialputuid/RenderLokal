@@ -153,8 +153,9 @@ public class MainActivity extends Activity {
     private static final int[] RES_W = {720, 1080, 1280, 1920};
     private static final int[] RES_H = {1280, 1920, 720, 1080};
     private static final String[] FPSS = {"24 fps", "30 fps", "60 fps"};
-    static final int VERSION_CODE = 2;
-    static final String VERSION_NAME = "1.0.1";
+    // Versi satu sumber: version.json -> build.sh membuat BuildInfo.java.
+    static final int VERSION_CODE = BuildInfo.VERSION_CODE;
+    static final String VERSION_NAME = BuildInfo.VERSION_NAME;
     static final String UPDATE_VERSION_URL =
         "https://raw.githubusercontent.com/minz666/RenderLokal/main/version.json";
     // Ping statistik anonim (maks 1x/hari): hanya UUID acak lokal + versi.

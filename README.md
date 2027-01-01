@@ -173,6 +173,9 @@ sudo apt install default-jdk-headless aapt apksigner zipalign \
 
 Hasilnya `RenderLokal.apk` di root proyek.
 
+Versi aplikasi (`versionCode` dan `versionName`) cukup diubah di satu tempat:
+`version.json`. `build.sh` otomatis mengisi manifest dan `BuildInfo.java`.
+
 ## Catatan
 
 Kecepatan render tergantung GPU dan hardware encoder HP. Render panjang
