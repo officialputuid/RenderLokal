@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FAF7F2</color><color name="surface">#E8E2D8</color>
-    <color name="surface2">#FFFFFF</color><color name="text">#201C18</color>
-    <color name="muted">#60584E</color><color name="accent">#D95F26</color>
-    <color name="log_bg">#FFFFFF</color><color name="log_text">#264028</color>
-    <color name="border">#CDC4B6</color>
+    <!-- Fallback Material You (light) saat dynamic color belum tersedia -->
+    <color name="bg">#FFF8F5</color><color name="surface">#F3E7DF</color>
+    <color name="surface2">#FFFFFF</color><color name="text">#221A15</color>
+    <color name="muted">#5C524B</color><color name="accent">#8B4A15</color>
+    <color name="log_bg">#FFFFFF</color><color name="log_text">#221A15</color>
+    <color name="border">#D7C3B6</color>
 </resources>

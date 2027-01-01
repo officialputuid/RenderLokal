@@ -3,8 +3,9 @@
 # paket Ubuntu open-source (default-jdk-headless aapt apksigner zipalign dalvik-exchange libandroid-23-java)
 set -e; cd "$(dirname "$0")"
 AJ=/usr/lib/android-sdk/platforms/android-23/android.jar
-mkdir -p build/classes
-javac -source 8 -target 8 -bootclasspath $AJ -d build/classes src/com/minz/render/MainActivity.java src/com/minz/render/RenderService.java
+mkdir -p build/classes build/gen
+aapt package -f -m -J build/gen -M AndroidManifest.xml -S res -A assets -I $AJ
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $AJ -d build/classes build/gen/com/minz/render/R.java src/com/minz/render/MainActivity.java src/com/minz/render/RenderService.java
 dalvik-exchange --dex --output=build/classes.dex build/classes
 aapt package -f -M AndroidManifest.xml -S res -A assets -I $AJ -F build/unsigned.apk
 (cd build && zip -q unsigned.apk classes.dex)

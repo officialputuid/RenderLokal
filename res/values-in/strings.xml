@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RenderLokal</string>
+    <string name="import_zip">IMPOR PAKET ZIP</string>
+    <string name="check_update">Cek update</string>
+    <string name="resolution">Resolusi</string>
+    <string name="cancel">Batalkan</string>
+    <string name="open_video">Buka video</string>
+    <string name="share_video">Bagikan video</string>
+    <string name="process_log">Log proses</string>
+    <string name="ready">Siap.</string>
+</resources>

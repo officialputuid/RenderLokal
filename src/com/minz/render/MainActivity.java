@@ -8,11 +8,17 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.PorterDuff;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -54,6 +60,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -111,7 +120,10 @@ public class MainActivity extends Activity {
         }
     };
     private ProgressBar pb;
-    private Button btnCancel, btnOpen, btnShare, btnImport, btnRenderPkg, btnCheckUpdate;
+    private Button btnCancel, btnOpen, btnShare, btnImport, btnRenderPkg, btnLang;
+    private ImageButton btnCheckUpdate, btnThemeAuto, btnThemeLight, btnThemeDark;
+    private LinearLayout themeSeg;
+    private FrameLayout previewFrame;
     private static volatile boolean cancelled;
     private static MainActivity instance;
     private long renderStartMs;
@@ -151,27 +163,149 @@ public class MainActivity extends Activity {
     static final String STATS_URL =
         "https://renderlokal-stats.minz-airdrop.workers.dev/ping";
 
-    // Tema + bahasa mengikuti device: palet terang/gelap dari uiMode sistem,
-    // bahasa Indonesia bila locale id, selain itu Inggris.
+    // Material You: tema (auto/light/dark) + bahasa (default EN, bisa switch ID)
+    // disimpan di SharedPreferences dan dipilih lewat ikon di top bar.
+    private static final String PREF_NAME = "renderlokal";
+    private static final String KEY_THEME = "theme_mode";
+    private static final String KEY_LANG = "lang";
     private boolean dark, en;
+    private String themeMode = "auto", langCode = "en";
+    // Nama field lama dipertahankan supaya kode render/log tetap jalan.
     private int cBg, cSurface, cSurface2, cText, cMuted, cAccent, cLogBg, cLogText, cBorder, cGreen;
+    // Peran warna Material 3 (dynamic color Android 12+, fallback seed brand).
+    private int cPrimary, cOnPrimary, cPrimaryContainer, cOnPrimaryContainer,
+        cSecContainer, cOnSecContainer, cTertiary, cOnTertiary,
+        cContainerLow, cContainer, cContainerHigh, cContainerHighest, cContainerLowest,
+        cOutline, cOutlineVariant,
+        cErrorContainer, cOnErrorContainer, cSuccessContainer, cOnSuccessContainer;
+
     private String tr(String id, String enText) { return en ? enText : id; }
+
     private void initThemeLang() {
-        int night = getResources().getConfiguration().uiMode
-            & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-        dark = night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        String lang = Locale.getDefault().getLanguage();
-        en = !("id".equals(lang) || "in".equals(lang));
-        if (dark) {
-            cBg = Color.rgb(23,21,18); cSurface = Color.rgb(52,48,42); cSurface2 = Color.rgb(35,32,28);
-            cText = Color.rgb(245,240,232); cMuted = Color.rgb(201,192,178); cLogBg = Color.rgb(16,15,13);
-            cLogText = Color.rgb(214,230,201); cBorder = Color.rgb(62,56,48);
-        } else {
-            cBg = Color.rgb(250,247,242); cSurface = Color.rgb(232,226,216); cSurface2 = Color.rgb(255,255,255);
-            cText = Color.rgb(32,28,24); cMuted = Color.rgb(96,88,78); cLogBg = Color.rgb(255,255,255);
-            cLogText = Color.rgb(38,64,40); cBorder = Color.rgb(205,196,182);
+        SharedPreferences sp = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
+        themeMode = sp.getString(KEY_THEME, "auto");
+        if (!"light".equals(themeMode) && !"dark".equals(themeMode) && !"auto".equals(themeMode))
+            themeMode = "auto";
+        langCode = sp.getString(KEY_LANG, "en");
+        if (!"id".equals(langCode)) langCode = "en";
+        en = !"id".equals(langCode);
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean sysDark = night == Configuration.UI_MODE_NIGHT_YES;
+        dark = "dark".equals(themeMode) || ("auto".equals(themeMode) && sysDark);
+        buildScheme();
+    }
+
+    private Integer sysColor(String name) {
+        try {
+            int id = getResources().getIdentifier(name, "color", "android");
+            if (id != 0) return getResources().getColor(id);
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static int blend(int a, int b, float t) {
+        if (t <= 0f) return a;
+        if (t >= 1f) return b;
+        float u = 1f - t;
+        return Color.rgb(
+            Math.round(Color.red(a) * u + Color.red(b) * t),
+            Math.round(Color.green(a) * u + Color.green(b) * t),
+            Math.round(Color.blue(a) * u + Color.blue(b) * t));
+    }
+    private static int withAlpha(int c, float a) {
+        return Color.argb(Math.round(a * 255), Color.red(c), Color.green(c), Color.blue(c));
+    }
+    private static double relLum(int c) {
+        double r = Color.red(c) / 255.0, g = Color.green(c) / 255.0, b = Color.blue(c) / 255.0;
+        r = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+        g = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+        b = b <= 0.03928 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    /** Geser warna seed ke rentang tonal yang aman untuk filled button. */
+    private static int toneFill(int seed, boolean darkMode) {
+        double l = relLum(seed);
+        if (darkMode) {
+            if (l < 0.5) seed = blend(seed, Color.WHITE,
+                (float) Math.min(0.86, (0.5 - l) / Math.max(0.2, 1.0 - l) * 0.95));
+        } else if (l > 0.2) {
+            seed = blend(seed, Color.rgb(20, 12, 8),
+                (float) Math.min(0.82, (l - 0.2) / l * 1.15));
         }
-        cAccent = Color.rgb(217,95,38); cGreen = Color.rgb(38,110,66);
+        return seed;
+    }
+    /** Palet Material You: dynamic color wallpaper di Android 12+, fallback oranye brand. */
+    private void buildScheme() {
+        int sp = Color.rgb(196, 92, 30);
+        int ss = Color.rgb(122, 92, 70);
+        int st = Color.rgb(52, 112, 92);
+        if (Build.VERSION.SDK_INT >= 31) {
+            Integer d1 = sysColor("system_accent1_500");
+            Integer d2 = sysColor("system_accent2_500");
+            Integer d3 = sysColor("system_accent3_500");
+            if (d1 != null) sp = d1;
+            if (d2 != null) ss = d2;
+            if (d3 != null) st = d3;
+        }
+        int neutral = blend(sp, Color.rgb(128, 122, 116), 0.62f);
+        int primary = toneFill(sp, dark);
+        int secondary = toneFill(ss, dark);
+        int tertiary = toneFill(st, dark);
+        cPrimary = primary;
+        cOnPrimary = relLum(primary) > 0.42 ? Color.rgb(32, 24, 16) : Color.WHITE;
+        cAccent = primary;
+        cGreen = primary;
+        cTertiary = tertiary;
+        cOnTertiary = relLum(tertiary) > 0.42 ? Color.rgb(24, 30, 24) : Color.WHITE;
+        if (!dark) {
+            int base = blend(Color.rgb(255, 250, 246), neutral, 0.07f);
+            cBg = base;
+            cContainerLowest = blend(Color.WHITE, neutral, 0.02f);
+            cContainerLow = blend(base, neutral, 0.05f);
+            cContainer = blend(base, neutral, 0.09f);
+            cContainerHigh = blend(base, neutral, 0.13f);
+            cContainerHighest = blend(base, neutral, 0.18f);
+            cText = blend(Color.rgb(32, 27, 23), sp, 0.10f);
+            cMuted = blend(Color.rgb(92, 82, 75), sp, 0.10f);
+            cOutline = blend(Color.rgb(138, 124, 114), sp, 0.08f);
+            cOutlineVariant = blend(Color.rgb(218, 205, 196), sp, 0.10f);
+            cPrimaryContainer = blend(sp, Color.WHITE, 0.80f);
+            cOnPrimaryContainer = blend(sp, Color.rgb(20, 10, 4), 0.72f);
+            cSecContainer = blend(ss, Color.WHITE, 0.78f);
+            cOnSecContainer = blend(ss, Color.rgb(20, 12, 8), 0.68f);
+            cErrorContainer = Color.rgb(255, 218, 214);
+            cOnErrorContainer = Color.rgb(65, 0, 2);
+            int succ = Color.rgb(46, 125, 70);
+            cSuccessContainer = blend(succ, Color.WHITE, 0.80f);
+            cOnSuccessContainer = blend(succ, Color.rgb(4, 20, 10), 0.72f);
+        } else {
+            int base = blend(Color.rgb(22, 18, 15), neutral, 0.07f);
+            cBg = base;
+            cContainerLowest = blend(Color.rgb(15, 12, 10), neutral, 0.05f);
+            cContainerLow = blend(base, Color.WHITE, 0.04f);
+            cContainer = blend(base, Color.WHITE, 0.07f);
+            cContainerHigh = blend(base, Color.WHITE, 0.10f);
+            cContainerHighest = blend(base, Color.WHITE, 0.15f);
+            cText = blend(Color.rgb(242, 230, 222), sp, 0.05f);
+            cMuted = blend(Color.rgb(208, 192, 182), sp, 0.06f);
+            cOutline = blend(Color.rgb(155, 140, 130), sp, 0.06f);
+            cOutlineVariant = blend(Color.rgb(78, 68, 62), sp, 0.06f);
+            cPrimaryContainer = blend(primary, Color.rgb(18, 10, 6), 0.66f);
+            cOnPrimaryContainer = blend(sp, Color.WHITE, 0.82f);
+            cSecContainer = blend(secondary, Color.rgb(18, 12, 8), 0.68f);
+            cOnSecContainer = blend(ss, Color.WHITE, 0.80f);
+            cErrorContainer = Color.rgb(147, 0, 10);
+            cOnErrorContainer = Color.rgb(255, 218, 214);
+            int succ = Color.rgb(120, 200, 140);
+            cSuccessContainer = blend(succ, Color.rgb(10, 20, 12), 0.70f);
+            cOnSuccessContainer = blend(succ, Color.WHITE, 0.45f);
+        }
+        // Alias untuk kode lama (log, status, dsb).
+        cSurface = cContainerHigh;
+        cSurface2 = cContainerLowest;
+        cLogBg = cContainerLowest;
+        cLogText = cText;
+        cBorder = cOutlineVariant;
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -179,58 +313,116 @@ public class MainActivity extends Activity {
         setTheme(dark ? android.R.style.Theme_Material_NoActionBar
                       : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(b);
-        // Satu layar tetap, tanpa scroll halaman: hanya panel log yang scroll
-        // internal, jadi tampilan tidak bergeser saat log bertambah.
+        // Satu layar tetap: hanya panel log yang scroll internal, jadi tampilan
+        // tidak bergeser saat log bertambah.
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        root.setPadding(pad, dp(8), pad, dp(8));
+        int pad = dp(12);
+        root.setPadding(pad, dp(8), pad, dp(6));
         root.setBackgroundColor(cBg);
 
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView h = tv("RenderLokal", 24, cText, true);
-        h.setPadding(0, 0, 0, 0);
-        head.addView(h, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView ver = tv("v" + VERSION_NAME, 13, cMuted, false);
-        ver.setPadding(0, 0, dp(8), 0);
-        head.addView(ver);
-        btnCheckUpdate = new Button(this);
-        btnCheckUpdate.setText(tr("Cek update","Check for updates"));
-        btnCheckUpdate.setTextSize(13);
-        btnCheckUpdate.setTextColor(cText);
-        btnCheckUpdate.setBackground(rounded(cSurface, 10));
-        btnCheckUpdate.setMinHeight(dp(40));
-        btnCheckUpdate.setPadding(dp(12), 0, dp(12), 0);
-        btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { checkForUpdate(true); }
-        });
-        head.addView(btnCheckUpdate);
-        root.addView(head);
+        // ---------- Top bar: brand, tema (ikon saja), bahasa ----------
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
 
-        btnImport = bigBtn(tr("IMPOR PAKET ZIP","IMPORT ZIP PACKAGE"), cSurface);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        logo.setBackground(rounded(cPrimaryContainer, 11));
+        int logoPad = dp(4);
+        logo.setPadding(logoPad, logoPad, logoPad, logoPad);
+        top.addView(logo, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setPadding(dp(8), 0, 0, 0);
+        TextView h = tv("RenderLokal", 18, cText, true);
+        h.setPadding(0, 0, 0, 0);
+        h.setIncludeFontPadding(false);
+        brand.addView(h);
+        TextView ver = tv("v" + VERSION_NAME, 11, cMuted, false);
+        ver.setPadding(0, dp(1), 0, 0);
+        ver.setIncludeFontPadding(false);
+        brand.addView(ver);
+        top.addView(brand, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        themeSeg = buildThemeSwitch();
+        top.addView(themeSeg);
+
+        btnLang = new Button(this);
+        btnLang.setText(en ? "EN" : "ID");
+        btnLang.setContentDescription(en
+            ? tr("Ganti bahasa ke Indonesia", "Switch language to Indonesian")
+            : tr("Ganti bahasa ke Inggris", "Switch language to English"));
+        btnLang.setTextSize(12);
+        btnLang.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        btnLang.setTextColor(cOnSecContainer);
+        btnLang.setAllCaps(false);
+        btnLang.setPadding(0, 0, 0, 0);
+        btnLang.setMinWidth(0); btnLang.setMinimumWidth(0);
+        btnLang.setMinHeight(0); btnLang.setMinimumHeight(0);
+        btnLang.setStateListAnimator(null);
+        btnLang.setIncludeFontPadding(false);
+        btnLang.setBackground(ripple(cSecContainer, withAlpha(cOnSecContainer, 0.16f), 999, 0, 0));
+        btnLang.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggleLanguage(); }
+        });
+        LinearLayout.LayoutParams langLp = new LinearLayout.LayoutParams(dp(42), dp(32));
+        langLp.setMargins(dp(6), 0, 0, 0);
+        top.addView(btnLang, langLp);
+        root.addView(top);
+
+        // ---------- Impor paket (filled tonal) ----------
+        btnImport = materialBtn(tr("Impor paket ZIP", "Import ZIP package"),
+            R.drawable.ic_upload_file, cSecContainer, cOnSecContainer, false, 46);
         btnImport.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pickZip(); }
         });
         root.addView(btnImport);
-        tvPackage = tv(tr("Belum ada paket terimpor.","No package imported yet."), 13, cMuted, false);
+
+        tvPackage = tv(tr("Belum ada paket terimpor.", "No package imported yet."), 12, cMuted, false);
         tvPackage.setMinLines(2);
         tvPackage.setMaxLines(2);
         tvPackage.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tvPackage.setLineSpacing(0, 1.08f);
+        tvPackage.setPadding(dp(4), dp(5), dp(4), 0);
         root.addView(tvPackage);
+
+        // ---------- Pratinjau dalam frame rounded ----------
+        previewFrame = new FrameLayout(this);
+        previewFrame.setBackground(roundedStroke(cContainerLow, 20, 1, cOutlineVariant));
+        previewFrame.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pfLp.setMargins(0, dp(6), 0, 0);
+        previewFrame.setLayoutParams(pfLp);
         web3d = new WebView(this);
-        web3d.setBackgroundColor(cLogBg);
+        web3d.setBackground(rounded(cLogBg, 14));
+        web3d.setClipToOutline(true);
         setupWeb3d();
+        previewFrame.addView(web3d);
         updatePreviewAspect(1080, 1920);
-        root.addView(web3d);
+        root.addView(previewFrame);
+
+        // ---------- Kartu opsi + aksi ----------
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(cContainerLow, 24));
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(0, dp(6), 0, 0);
+        card.setLayoutParams(cardLp);
 
         LinearLayout optRow = new LinearLayout(this);
         optRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout colRes = new LinearLayout(this);
         colRes.setOrientation(LinearLayout.VERTICAL);
-        colRes.addView(label(tr("Resolusi","Resolution")));
-        spRes = spinner(ressLabels()); spRes.setSelection(1); colRes.addView(spRes);
+        colRes.addView(label(tr("Resolusi", "Resolution")));
+        spRes = spinner(ressLabels()); spRes.setSelection(1);
+        colRes.addView(spRes, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
         spRes.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View v, int pos, long id) {
                 updatePreviewAspect(RES_W[pos], RES_H[pos]);
@@ -240,64 +432,85 @@ public class MainActivity extends Activity {
         LinearLayout colFps = new LinearLayout(this);
         colFps.setOrientation(LinearLayout.VERTICAL);
         colFps.addView(label("Frame rate"));
-        spFps = spinner(FPSS); spFps.setSelection(1); colFps.addView(spFps);
+        spFps = spinner(FPSS); spFps.setSelection(1);
+        colFps.addView(spFps, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        colLp.setMargins(0, 0, dp(6), 0);
+        colLp.setMargins(0, 0, dp(5), 0);
         optRow.addView(colRes, colLp);
         LinearLayout.LayoutParams colLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        colLp2.setMargins(dp(6), 0, 0, 0);
+        colLp2.setMargins(dp(5), 0, 0, 0);
         optRow.addView(colFps, colLp2);
-        root.addView(optRow);
+        card.addView(optRow);
 
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRenderPkg = bigBtn("RENDER", cAccent);
+        btnRenderPkg = materialBtn("RENDER", R.drawable.ic_play_arrow, cPrimary, cOnPrimary, false, 46);
         setBtnEnabled(btnRenderPkg, false);
         btnRenderPkg.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startRenderPackage(); }
         });
-        btnCancel = bigBtn(tr("Batalkan","Cancel"), cSurface);
+        btnCancel = materialBtn(tr("Batalkan", "Cancel"), R.drawable.ic_close,
+            Color.TRANSPARENT, cText, true, 46);
         setBtnEnabled(btnCancel, false);
         btnCancel.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { cancelled = true; status(tr("Membatalkan render...","Cancelling render...")); log(tr("Batal diminta pengguna.","Cancel requested by user.")); }
+            public void onClick(View v) {
+                cancelled = true;
+                status(tr("Membatalkan render...", "Cancelling render..."));
+                log(tr("Batal diminta pengguna.", "Cancel requested by user."));
+            }
         });
-        LinearLayout.LayoutParams renderLp = new LinearLayout.LayoutParams(0, dp(52), 2f);
-        renderLp.setMargins(0, dp(10), dp(6), dp(4));
+        LinearLayout.LayoutParams renderLp = new LinearLayout.LayoutParams(0, dp(46), 2f);
+        renderLp.setMargins(0, dp(10), dp(4), 0);
         actRow.addView(btnRenderPkg, renderLp);
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-        cancelLp.setMargins(dp(6), dp(10), 0, dp(4));
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        cancelLp.setMargins(dp(4), dp(10), 0, 0);
         actRow.addView(btnCancel, cancelLp);
-        root.addView(actRow);
+        card.addView(actRow);
+        root.addView(card);
 
         pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         pb.setMax(100); pb.setProgress(0);
+        pb.setProgressTintList(ColorStateList.valueOf(cPrimary));
+        pb.setProgressBackgroundTintList(ColorStateList.valueOf(cContainerHighest));
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(8));
-        pbLp.setMargins(0, dp(8), 0, dp(2));
+        pbLp.setMargins(0, dp(10), 0, 0);
         pb.setLayoutParams(pbLp);
         root.addView(pb);
-        tvStatus = tv(tr("Siap.","Ready."), 15, cText, true);
+
+        tvStatus = tv(tr("Siap.", "Ready."), 14, cText, true);
+        tvStatus.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tvStatus.setMaxLines(1);
+        tvStatus.setPadding(0, dp(6), 0, 0);
         tvStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         root.addView(tvStatus);
-        tvEta = tv(tr("Waktu render: -","Render time: -"), 14, cMuted, false);
+        tvEta = tv(tr("Waktu render: -", "Render time: -"), 12, cMuted, false);
         tvEta.setMaxLines(1);
+        tvEta.setPadding(0, dp(2), 0, dp(4));
         tvEta.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        tvEta.setPadding(0, 0, 0, dp(6));
         root.addView(tvEta);
-        tvBanner = tv("", 17, Color.WHITE, true);
-        tvBanner.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        tvBanner = tv("", 14, cOnSuccessContainer, true);
+        tvBanner.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tvBanner.setPadding(dp(14), dp(11), dp(14), dp(11));
         tvBanner.setMaxLines(3);
         tvBanner.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tvBanner.setVisibility(android.view.View.GONE);
+        LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bannerLp.setMargins(0, dp(4), 0, 0);
+        tvBanner.setLayoutParams(bannerLp);
         root.addView(tvBanner);
 
         LinearLayout row = new LinearLayout(this);
         rowOpenShare = row;
         row.setVisibility(android.view.View.GONE);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        btnOpen = bigBtn(tr("Buka video","Open video"), cGreen);
-        btnShare = bigBtn(tr("Bagikan video","Share video"), cSurface);
+        btnOpen = materialBtn(tr("Buka video", "Open video"), R.drawable.ic_open_in_new,
+            cPrimary, cOnPrimary, false, 44);
+        btnShare = materialBtn(tr("Bagikan video", "Share video"), R.drawable.ic_share,
+            Color.TRANSPARENT, cText, true, 44);
         setBtnEnabled(btnOpen, false); setBtnEnabled(btnShare, false);
         btnOpen.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { openLast(); }
@@ -305,39 +518,45 @@ public class MainActivity extends Activity {
         btnShare.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { shareLast(); }
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
-        lp.setMargins(0, dp(6), dp(6), dp(4));
-        row.addView(btnOpen, lp);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(46), 1f);
-        lp2.setMargins(dp(6), dp(6), 0, dp(4));
-        row.addView(btnShare, lp2);
+        LinearLayout.LayoutParams lpOpen = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        lpOpen.setMargins(0, dp(6), dp(4), 0);
+        row.addView(btnOpen, lpOpen);
+        LinearLayout.LayoutParams lpShare = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        lpShare.setMargins(dp(4), dp(6), 0, 0);
+        row.addView(btnShare, lpShare);
         root.addView(row);
 
+        // ---------- Header log + cek update (ikon) ----------
         LinearLayout logHead = new LinearLayout(this);
         logHead.setOrientation(LinearLayout.HORIZONTAL);
         logHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView logTitle = label(tr("Log proses","Process log"));
-        logTitle.setPadding(0, dp(8), 0, dp(4));
+        logHead.setPadding(0, dp(4), 0, 0);
+        TextView logTitle = label(tr("Log proses", "Process log"));
+        logTitle.setPadding(dp(2), 0, 0, 0);
         logHead.addView(logTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        tvLogState = tv(tr("mengikuti log terbaru","following latest log"), 12, cMuted, false);
-        tvLogState.setPadding(0, dp(8), 0, dp(4));
+        tvLogState = tv(tr("mengikuti log terbaru", "following latest log"), 11, cMuted, false);
+        tvLogState.setSingleLine(true);
+        tvLogState.setPadding(0, 0, dp(4), 0);
         logHead.addView(tvLogState);
+        btnCheckUpdate = iconBtn(R.drawable.ic_refresh, cOnSecContainer, cSecContainer,
+            tr("Cek update", "Check for updates"), 30);
+        btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { checkForUpdate(true); }
+        });
+        logHead.addView(btnCheckUpdate);
         root.addView(logHead);
 
         logScroll = new ScrollView(this);
-        GradientDrawable logBg = new GradientDrawable();
-        logBg.setColor(cLogBg);
-        logBg.setCornerRadius(dp(10));
-        logBg.setStroke(dp(1), cBorder);
+        GradientDrawable logBg = roundedStroke(cLogBg, 20, 1, cOutlineVariant);
         logScroll.setBackground(logBg);
         logScroll.setFillViewport(true);
         logScroll.setVerticalScrollBarEnabled(true);
         logScroll.setScrollbarFadingEnabled(false);
         logScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         GradientDrawable thumb = new GradientDrawable();
-        thumb.setColor(cAccent);
+        thumb.setColor(cPrimary);
         thumb.setCornerRadius(dp(4));
-        thumb.setSize(dp(6), dp(40));
+        thumb.setSize(dp(5), dp(36));
         try { // API 29+; di API lebih lama scrollbar bawaan tetap tampil
             logScroll.getClass().getMethod("setVerticalScrollbarThumbDrawable",
                 android.graphics.drawable.Drawable.class).invoke(logScroll, thumb);
@@ -346,7 +565,7 @@ public class MainActivity extends Activity {
         logScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         logScroll.setNestedScrollingEnabled(true);
         logScroll.setFocusable(false);
-        logScroll.setMinimumHeight(dp(150));
+        logScroll.setMinimumHeight(dp(72));
         // Sentuhan di panel log hanya menggeser log, tidak pernah halaman.
         // Selama jari menempel, auto-scroll ke bawah DIMATIKAN supaya tidak
         // melawan geseran jari (penyebab log terasa tidak bisa digeser).
@@ -385,11 +604,12 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams lsp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        lsp.setMargins(0, 0, 0, dp(4));
+        lsp.setMargins(0, dp(4), 0, 0);
         logScroll.setLayoutParams(lsp);
         tvLog = new TextView(this);
         tvLog.setTextColor(cLogText);
         tvLog.setTextSize(12);
+        tvLog.setLineSpacing(0, 1.08f);
         tvLog.setTypeface(Typeface.MONOSPACE);
         tvLog.setPadding(dp(12), dp(10), dp(12), dp(10));
         tvLog.setFocusable(false);
@@ -402,12 +622,82 @@ public class MainActivity extends Activity {
             ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         root.addView(logScroll);
         setContentView(root);
+        applySystemBars();
         instance = this;
         requestNotifPermission();
         checkForUpdate(false);
         pingStats();
         log(tr("RenderLokal v" + VERSION_NAME + " siap. Impor paket ZIP, pilih resolusi dan frame rate, lalu render.",
             "RenderLokal v" + VERSION_NAME + " ready. Import a ZIP package, choose resolution and frame rate, then render."));
+    }
+
+    private void applySystemBars() {
+        try {
+            getWindow().setStatusBarColor(cBg);
+            getWindow().setNavigationBarColor(cBg);
+            if (Build.VERSION.SDK_INT >= 23) {
+                View decor = getWindow().getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    int lightNav = 0x10; // View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR (API 26)
+                    if (dark) flags &= ~lightNav; else flags |= lightNav;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void applyThemeMode(String mode) {
+        if (rendering || mode == null || mode.equals(themeMode)) return;
+        getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putString(KEY_THEME, mode).apply();
+        recreate();
+    }
+
+    private void toggleLanguage() {
+        if (rendering) return;
+        String next = "id".equals(langCode) ? "en" : "id";
+        getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putString(KEY_LANG, next).apply();
+        recreate();
+    }
+
+    private LinearLayout buildThemeSwitch() {
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setGravity(Gravity.CENTER_VERTICAL);
+        seg.setBackground(rounded(cContainerHigh, 999));
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        btnThemeAuto = themeSegmentBtn(R.drawable.ic_theme_auto, "auto",
+            tr("Tema otomatis (ikut sistem)", "Auto theme (follow system)"));
+        btnThemeLight = themeSegmentBtn(R.drawable.ic_theme_light, "light",
+            tr("Tema terang", "Light theme"));
+        btnThemeDark = themeSegmentBtn(R.drawable.ic_theme_dark, "dark",
+            tr("Tema gelap", "Dark theme"));
+        seg.addView(btnThemeAuto);
+        seg.addView(btnThemeLight);
+        seg.addView(btnThemeDark);
+        return seg;
+    }
+
+    private ImageButton themeSegmentBtn(int iconRes, final String mode, String desc) {
+        boolean sel = mode.equals(themeMode);
+        int size = 30;
+        ImageButton btn = new ImageButton(this);
+        btn.setImageResource(iconRes);
+        btn.setColorFilter(sel ? cOnPrimaryContainer : cMuted, PorterDuff.Mode.SRC_IN);
+        btn.setBackground(ripple(sel ? cPrimaryContainer : Color.TRANSPARENT,
+            withAlpha(sel ? cOnPrimaryContainer : cMuted, 0.16f), 999, 0, 0));
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btn.setPadding(dp(5), dp(5), dp(5), dp(5));
+        btn.setMinimumWidth(0); btn.setMinimumHeight(0);
+        btn.setContentDescription(desc);
+        btn.setSelected(sel);
+        btn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { applyThemeMode(mode); }
+        });
+        btn.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+        return btn;
     }
 
     /** Ping statistik anonim ke Cloudflare Worker pemilik, maks 1x/hari.
@@ -517,7 +807,17 @@ public class MainActivity extends Activity {
                     }});
                 b.setNegativeButton(tr("Nanti","Later"), null);
             } else b.setPositiveButton("OK", null);
-            b.show();
+            AlertDialog d = b.create();
+            d.setOnShowListener(new DialogInterface.OnShowListener() {
+                public void onShow(DialogInterface dialog) {
+                    AlertDialog ad = (AlertDialog) dialog;
+                    if (ad.getButton(AlertDialog.BUTTON_POSITIVE) != null)
+                        ad.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(cPrimary);
+                    if (ad.getButton(AlertDialog.BUTTON_NEGATIVE) != null)
+                        ad.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(cMuted);
+                }
+            });
+            d.show();
         }});
     }
     @Override protected void onDestroy() {
@@ -529,13 +829,15 @@ public class MainActivity extends Activity {
     private TextView tv(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s); t.setTextSize(sp); t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setPadding(0, dp(6), 0, dp(6));
         return t;
     }
     private TextView label(String s) {
-        TextView t = tv(s, 14, cText, true);
-        t.setPadding(0, dp(10), 0, dp(4));
+        TextView t = tv(s, 12, cMuted, true);
+        t.setLetterSpacing(0.04f);
+        t.setPadding(dp(2), 0, 0, dp(4));
+        t.setIncludeFontPadding(false);
         return t;
     }
     private GradientDrawable rounded(int color, int radiusDp) {
@@ -543,6 +845,78 @@ public class MainActivity extends Activity {
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
         return g;
+    }
+    private GradientDrawable roundedStroke(int color, int radiusDp, int strokeDp, int strokeColor) {
+        GradientDrawable g = rounded(color, radiusDp);
+        if (strokeDp > 0) g.setStroke(dp(strokeDp), strokeColor);
+        return g;
+    }
+    private Drawable ripple(int fill, int rippleColor, int radiusDp, int strokeDp, int strokeColor) {
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(fill);
+        content.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) content.setStroke(dp(strokeDp), strokeColor);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(radiusDp));
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
+    }
+    private Button materialBtn(String s, int iconRes, int bg, int fg, boolean outlined, int heightDp) {
+        Button btn = new Button(this);
+        btn.setText(s);
+        btn.setTextSize(15);
+        btn.setTextColor(fg);
+        btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        btn.setAllCaps(false);
+        btn.setLetterSpacing(0.01f);
+        btn.setStateListAnimator(null);
+        btn.setMinWidth(0); btn.setMinimumWidth(0);
+        btn.setMinHeight(0); btn.setMinimumHeight(0);
+        btn.setGravity(Gravity.CENTER);
+        btn.setIncludeFontPadding(false);
+        btn.setBackground(ripple(outlined ? Color.TRANSPARENT : bg,
+            withAlpha(fg, 0.16f), 999, outlined ? 1 : 0, outlined ? cOutline : 0));
+        btn.setPadding(dp(12), 0, dp(12), 0);
+        if (iconRes != 0) {
+            Drawable ic = getResources().getDrawable(iconRes).mutate();
+            ic.setTint(fg);
+            int sz = dp(18);
+            ic.setBounds(0, 0, sz, sz);
+            btn.setCompoundDrawables(ic, null, null, null);
+            btn.setCompoundDrawablePadding(dp(7));
+        }
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp));
+        p.setMargins(0, dp(8), 0, 0);
+        btn.setLayoutParams(p);
+        return btn;
+    }
+    private ImageButton iconBtn(int iconRes, int tint, int fill, String desc, int sizeDp) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(iconRes);
+        b.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+        b.setBackground(ripple(fill, withAlpha(tint, 0.16f), 999, 0, 0));
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int ip = Math.max(4, (sizeDp - 22) / 2);
+        b.setPadding(dp(ip), dp(ip), dp(ip), dp(ip));
+        b.setMinimumWidth(0); b.setMinimumHeight(0);
+        b.setContentDescription(desc);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        return b;
+    }
+    private Drawable selectBg() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(cContainerHigh);
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(dp(1), cOutlineVariant);
+        Drawable chev = getResources().getDrawable(R.drawable.ic_chevron_down).mutate();
+        chev.setTint(cMuted);
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{bg, chev});
+        ld.setLayerGravity(1, Gravity.END | Gravity.CENTER_VERTICAL);
+        ld.setLayerWidth(1, dp(18));
+        ld.setLayerHeight(1, dp(18));
+        ld.setLayerInset(1, 0, 0, dp(10), 0);
+        return ld;
     }
     private Spinner spinner(String[] items) {
         Spinner sp = new Spinner(this);
@@ -552,40 +926,32 @@ public class MainActivity extends Activity {
                 TextView t = (TextView) v;
                 t.setTextColor(cText);
                 t.setBackgroundColor(Color.TRANSPARENT);
-                t.setTextSize(15);
-                t.setPadding(dp(12), dp(12), dp(8), dp(12));
+                t.setTextSize(14);
+                t.setSingleLine(true);
+                t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                t.setPadding(dp(12), 0, dp(34), 0);
+                t.setGravity(Gravity.CENTER_VERTICAL);
                 return v;
             }
             @Override public View getDropDownView(int pos, View convert, android.view.ViewGroup parent) {
                 View v = super.getDropDownView(pos, convert, parent);
                 TextView t = (TextView) v;
                 t.setTextColor(cText);
-                t.setBackgroundColor(cSurface2);
-                t.setTextSize(16);
-                t.setPadding(dp(14), dp(14), dp(14), dp(14));
+                t.setBackgroundColor(Color.TRANSPARENT);
+                t.setTextSize(15);
+                t.setPadding(dp(16), dp(14), dp(16), dp(14));
                 return v;
             }
         };
         sp.setAdapter(a);
-        sp.setBackground(rounded(cSurface2, 10));
-        sp.setMinimumHeight(dp(46));
+        sp.setBackground(selectBg());
+        sp.setPopupBackgroundDrawable(rounded(cContainerHigh, 16));
+        sp.setMinimumHeight(dp(42));
+        sp.setPadding(0, 0, 0, 0);
         return sp;
     }
-    private Button bigBtn(String s, int bg) {
-        Button btn = new Button(this);
-        btn.setText(s); btn.setTextSize(16); btn.setTextColor(bg == cSurface ? cText : Color.WHITE);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setAllCaps(false);
-        btn.setBackground(rounded(bg, 10));
-        btn.setStateListAnimator(null);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        p.setMargins(0, dp(8), 0, dp(4));
-        btn.setLayoutParams(p);
-        btn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        return btn;
-    }
-    private void setBtnEnabled(Button btn, boolean on) {
+    private void setBtnEnabled(View btn, boolean on) {
         if (btn == null) return;
         btn.setEnabled(on);
         btn.setAlpha(on ? 1f : 0.42f);
@@ -606,6 +972,12 @@ public class MainActivity extends Activity {
             setBtnEnabled(btnImport, !on);
             setBtnEnabled(btnRenderPkg, !on && pkgManifest != null);
             setBtnEnabled(btnCancel, on);
+            // Ganti tema/bahasa tidak boleh saat render: recreate() akan mematikan proses render.
+            setBtnEnabled(btnLang, !on);
+            if (themeSeg != null) {
+                themeSeg.setAlpha(on ? 0.42f : 1f);
+                for (int i = 0; i < themeSeg.getChildCount(); i++) themeSeg.getChildAt(i).setEnabled(!on);
+            }
         }});
     }
     private void log(final String msg) {
@@ -644,10 +1016,10 @@ public class MainActivity extends Activity {
     private void progress(final int pct) {
         runOnUiThread(new Runnable() { public void run() { pb.setProgress(pct); }});
     }
-    static String fmtDur(double sec) {
+    String fmtDur(double sec) {
         if (sec < 0 || Double.isNaN(sec) || Double.isInfinite(sec)) return "—";
         long t = Math.round(sec);
-        boolean enL = !("id".equals(Locale.getDefault().getLanguage()) || "in".equals(Locale.getDefault().getLanguage()));
+        boolean enL = en;
         if (t < 60) return t + (enL ? " sec" : " dtk");
         if (t < 3600) return (t / 60) + (enL ? " min " : " mnt ") + (t % 60) + (enL ? " sec" : " dtk");
         return (t / 3600) + (enL ? " hr " : " jam ") + ((t % 3600) / 60) + (enL ? " min" : " mnt");
@@ -707,14 +1079,17 @@ public class MainActivity extends Activity {
         double el = renderStartMs > 0 ? (System.currentTimeMillis() - renderStartMs) / 1000.0 : 0;
         final String head = "BERHASIL".equals(kind) ? tr("✅ RENDER BERHASIL","✅ RENDER SUCCEEDED")
             : "GAGAL".equals(kind) ? tr("❌ RENDER GAGAL","❌ RENDER FAILED") : tr("⛔ RENDER DIBATALKAN","⛔ RENDER CANCELLED");
-        final int bg = "BERHASIL".equals(kind) ? Color.rgb(24, 120, 60)
-            : "GAGAL".equals(kind) ? Color.rgb(165, 30, 35) : Color.rgb(120, 85, 20);
+        final int bg = "BERHASIL".equals(kind) ? cSuccessContainer
+            : "GAGAL".equals(kind) ? cErrorContainer : cSecContainer;
+        final int fg = "BERHASIL".equals(kind) ? cOnSuccessContainer
+            : "GAGAL".equals(kind) ? cOnErrorContainer : cOnSecContainer;
         final String text = head + "\n" + detail;
         log("=== " + head + " === " + detail + tr(" | total waktu "," | total time ") + fmtDur(el));
         runOnUiThread(new Runnable() { public void run() {
             if (tvBanner != null) {
                 tvBanner.setText(text);
-                tvBanner.setBackground(rounded(bg, 10));
+                tvBanner.setTextColor(fg);
+                tvBanner.setBackground(rounded(bg, 18));
                 tvBanner.setVisibility(android.view.View.VISIBLE);
             }
             if (tvStatus != null) tvStatus.setText(detail);
@@ -742,19 +1117,19 @@ public class MainActivity extends Activity {
         if (web3d == null) return;
         Runnable r = new Runnable() { public void run() {
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int availW = Math.max(dp(180), dm.widthPixels - dp(32));
-            boolean landscape = w > h;
-            int maxPreviewH = Math.min(dp(180), Math.round(dm.heightPixels * 0.20f));
+            int availW = Math.max(dp(160), dm.widthPixels - dp(40));
+            int maxPreviewH = Math.min(dp(140), Math.round(dm.heightPixels * 0.16f));
             int previewW = availW;
             int previewH = Math.round(previewW * (h / (float) w));
             if (previewH > maxPreviewH) {
                 previewH = maxPreviewH;
                 previewW = Math.round(previewH * (w / (float) h));
             }
-            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(previewW, previewH);
+            FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(previewW, previewH);
             wlp.gravity = Gravity.CENTER_HORIZONTAL;
             web3d.setLayoutParams(wlp);
             web3d.requestLayout();
+            if (previewFrame != null) previewFrame.requestLayout();
         }};
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) r.run();
         else runOnUiThread(r);
@@ -1706,7 +2081,7 @@ public class MainActivity extends Activity {
         i.setType("video/mp4");
         i.putExtra(Intent.EXTRA_STREAM, lastUri);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivity(Intent.createChooser(i, "Bagikan video"));
+        startActivity(Intent.createChooser(i, tr("Bagikan video", "Share video")));
     }
 
     /** Salin file hasil ke MediaStore Movies/RenderLokal supaya muncul di galeri. */

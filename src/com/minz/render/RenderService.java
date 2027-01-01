@@ -18,8 +18,9 @@ import android.os.PowerManager;
  */
 public class RenderService extends Service {
     private String tr(String id, String en) {
-        String lang = java.util.Locale.getDefault().getLanguage();
-        return ("id".equals(lang) || "in".equals(lang)) ? id : en;
+        // Bahasa mengikuti pilihan di aplikasi: default EN, switch ID.
+        String lang = getSharedPreferences("renderlokal", MODE_PRIVATE).getString("lang", "en");
+        return "id".equals(lang) ? id : en;
     }
     public static final String ACTION_START = "com.minz.render.START";
     public static final String ACTION_UPDATE = "com.minz.render.UPDATE";

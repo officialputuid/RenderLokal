@@ -45,7 +45,10 @@ kecepatan frame/detik, dan log proses yang bisa digeser untuk diperiksa.
   dan penyebab kegagalan tampil jelas. Log juga tersimpan di samping MP4.
 - **Hasil tegas** — banner RENDER BERHASIL / GAGAL / DIBATALKAN, MP4
   tersimpan di `Movies/RenderLokal` dan muncul di galeri.
-- **Bahasa dan tema mengikuti device** (Indonesia/Inggris, terang/gelap).
+- **Material You (Material 3)** — warna dinamis mengikuti wallpaper di
+  Android 12+, sudut membulat, tombol pill, dan kartu tonal.
+- **Tema Auto / Terang / Gelap** lewat tiga ikon di top bar, plus
+  **switch bahasa EN/ID** (default Inggris). Pilihan tersimpan di perangkat.
 - **Cek update** — otomatis saat aplikasi dibuka dan manual lewat tombol
   **CEK UPDATE**, berdasarkan `version.json` di repo ini.
 
