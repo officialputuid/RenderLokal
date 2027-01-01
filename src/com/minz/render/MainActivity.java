@@ -2,6 +2,7 @@ package com.minz.render;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.DialogInterface;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -15,6 +16,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -28,6 +30,7 @@ import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
@@ -50,6 +53,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -58,15 +63,15 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.AbsListView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -104,24 +109,62 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** RenderLokal v4.0: render paket ZIP 2D/3D di HP pakai hardware encoder. Pilihan pengguna hanya resolusi + frame rate. */
 public class MainActivity extends Activity {
-    private Spinner spRes, spFps;
-    private TextView tvStatus, tvPackage, tvLog, tvEta, tvBanner, tvLogState;
-    private ScrollView logScroll;
+    private SelectField spRes, spFps;
+    private interface OnSelectedListener { void onSelected(int pos); }
+    private TextView tvStatus, tvPackage, tvEta, tvBanner, tvLogState, tvDevice;
+    private ListView logList;
+    private ArrayAdapter<String> logAdapter;
+    private final ArrayList<String> logLines = new ArrayList<String>();
+    private final ArrayList<String> pendingLog = new ArrayList<String>();
+    private final Handler logHandler = new Handler(Looper.getMainLooper());
+    private boolean logFlushScheduled = false;
+    private static final int MAX_LOG_LINES = 1000;
     private volatile boolean logStickBottom = true;
     private volatile boolean logTouching = false;
+    private volatile boolean logScrolling = false;
     private LinearLayout rowOpenShare;
     private final Runnable logAutoScroll = new Runnable() {
         public void run() {
-            if (logScroll == null || tvLog == null) return;
-            if (!logStickBottom || logTouching) return;
-            int target = Math.max(0, tvLog.getHeight() - logScroll.getHeight()
-                + logScroll.getPaddingTop() + logScroll.getPaddingBottom());
-            logScroll.scrollTo(0, target);
+            if (logList == null || logAdapter == null) return;
+            int n = logAdapter.getCount();
+            if (n == 0 || !logStickBottom || logTouching) return;
+            logList.setSelection(n - 1);
         }
     };
+    private final Runnable logFlush = new Runnable() {
+        public void run() {
+            // Selama pengguna menggeser/fling log, tunda update baris supaya scroll mulus.
+            if (logTouching || logScrolling) {
+                synchronized (pendingLog) { logFlushScheduled = false; }
+                return;
+            }
+            synchronized (pendingLog) {
+                logFlushScheduled = false;
+                if (pendingLog.isEmpty()) return;
+                logLines.addAll(pendingLog);
+                pendingLog.clear();
+            }
+            int overflow = logLines.size() - MAX_LOG_LINES;
+            if (overflow > 0) logLines.subList(0, overflow).clear();
+            if (logAdapter != null) logAdapter.notifyDataSetChanged();
+            if (logList != null && logAdapter != null && logAdapter.getCount() > 0
+                    && logStickBottom && !logTouching) {
+                logList.removeCallbacks(logAutoScroll);
+                logList.postDelayed(logAutoScroll, 16);
+            }
+        }
+    };
+    private void scheduleLogFlush(long delay) {
+        boolean post;
+        synchronized (pendingLog) {
+            post = !pendingLog.isEmpty() && !logFlushScheduled;
+            if (post) logFlushScheduled = true;
+        }
+        if (post) logHandler.postDelayed(logFlush, delay);
+    }
     private ProgressBar pb;
     private Button btnCancel, btnOpen, btnShare, btnImport, btnRenderPkg, btnLang;
-    private ImageButton btnCheckUpdate, btnThemeAuto, btnThemeLight, btnThemeDark;
+    private ImageButton btnCheckUpdate, btnClearLog, btnThemeAuto, btnThemeLight, btnThemeDark;
     private LinearLayout themeSeg;
     private FrameLayout previewFrame;
     private static volatile boolean cancelled;
@@ -157,7 +200,7 @@ public class MainActivity extends Activity {
     static final int VERSION_CODE = BuildInfo.VERSION_CODE;
     static final String VERSION_NAME = BuildInfo.VERSION_NAME;
     static final String UPDATE_VERSION_URL =
-        "https://raw.githubusercontent.com/minz666/RenderLokal/main/version.json";
+        "https://raw.githubusercontent.com/officialputuid/RenderLokal/main/version.json";
     // Ping statistik anonim (maks 1x/hari): hanya UUID acak lokal + versi.
     // Ganti ABE_SUBDOMAIN dengan subdomain Cloudflare pemilik sebelum rilis;
     // selama placeholder, tidak ada yang dikirim. Lihat cloudflare-worker/.
@@ -372,6 +415,16 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams langLp = new LinearLayout.LayoutParams(dp(42), dp(32));
         langLp.setMargins(dp(6), 0, 0, 0);
         top.addView(btnLang, langLp);
+
+        // Cek update (ikon refresh) di sebelah switch bahasa.
+        btnCheckUpdate = iconBtn(R.drawable.ic_refresh, cOnSecContainer, cSecContainer,
+            tr("Cek update", "Check for updates"), 32);
+        btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { checkForUpdate(true); }
+        });
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        updLp.setMargins(dp(4), 0, 0, 0);
+        top.addView(btnCheckUpdate, updLp);
         root.addView(top);
 
         // ---------- Impor paket (filled tonal) ----------
@@ -389,6 +442,17 @@ public class MainActivity extends Activity {
         tvPackage.setLineSpacing(0, 1.08f);
         tvPackage.setPadding(dp(4), dp(5), dp(4), 0);
         root.addView(tvPackage);
+
+        // ---------- Info GPU & hardware encoder perangkat ----------
+        tvDevice = tv(tr("GPU: mendeteksi...", "GPU: detecting..."), 11, cMuted, false);
+        tvDevice.setLineSpacing(0, 1.12f);
+        tvDevice.setPadding(dp(10), dp(7), dp(10), dp(7));
+        tvDevice.setBackground(rounded(cContainerLow, 14));
+        LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        devLp.setMargins(0, dp(6), 0, 0);
+        tvDevice.setLayoutParams(devLp);
+        root.addView(tvDevice);
 
         // ---------- Pratinjau dalam frame rounded ----------
         previewFrame = new FrameLayout(this);
@@ -421,19 +485,20 @@ public class MainActivity extends Activity {
         LinearLayout colRes = new LinearLayout(this);
         colRes.setOrientation(LinearLayout.VERTICAL);
         colRes.addView(label(tr("Resolusi", "Resolution")));
-        spRes = spinner(ressLabels()); spRes.setSelection(1);
+        spRes = new SelectField(tr("Resolusi", "Resolution"), ressLabels());
+        spRes.setSelection(1);
         colRes.addView(spRes, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
-        spRes.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View v, int pos, long id) {
+        spRes.setOnItemSelectedListener(new OnSelectedListener() {
+            public void onSelected(int pos) {
                 updatePreviewAspect(RES_W[pos], RES_H[pos]);
             }
-            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
         LinearLayout colFps = new LinearLayout(this);
         colFps.setOrientation(LinearLayout.VERTICAL);
         colFps.addView(label("Frame rate"));
-        spFps = spinner(FPSS); spFps.setSelection(1);
+        spFps = new SelectField("Frame rate", FPSS);
+        spFps.setSelection(1);
         colFps.addView(spFps, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -446,12 +511,13 @@ public class MainActivity extends Activity {
 
         LinearLayout actRow = new LinearLayout(this);
         actRow.setOrientation(LinearLayout.HORIZONTAL);
+        // Tombol aksi: ikon di kiri teks, ukuran & bentuk pill sama rata.
         btnRenderPkg = materialBtn("RENDER", R.drawable.ic_play_arrow, cPrimary, cOnPrimary, false, 46);
         setBtnEnabled(btnRenderPkg, false);
         btnRenderPkg.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startRenderPackage(); }
         });
-        btnCancel = materialBtn(tr("Batalkan", "Cancel"), R.drawable.ic_close,
+        btnCancel = materialBtn(tr("Batalkan", "Cancel").toUpperCase(Locale.ROOT), R.drawable.ic_close,
             Color.TRANSPARENT, cText, true, 46);
         setBtnEnabled(btnCancel, false);
         btnCancel.setOnClickListener(new View.OnClickListener() {
@@ -461,7 +527,7 @@ public class MainActivity extends Activity {
                 log(tr("Batal diminta pengguna.", "Cancel requested by user."));
             }
         });
-        LinearLayout.LayoutParams renderLp = new LinearLayout.LayoutParams(0, dp(46), 2f);
+        LinearLayout.LayoutParams renderLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
         renderLp.setMargins(0, dp(10), dp(4), 0);
         actRow.addView(btnRenderPkg, renderLp);
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
@@ -539,89 +605,114 @@ public class MainActivity extends Activity {
         tvLogState.setSingleLine(true);
         tvLogState.setPadding(0, 0, dp(4), 0);
         logHead.addView(tvLogState);
-        btnCheckUpdate = iconBtn(R.drawable.ic_refresh, cOnSecContainer, cSecContainer,
-            tr("Cek update", "Check for updates"), 30);
-        btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { checkForUpdate(true); }
+        btnClearLog = iconBtn(R.drawable.ic_delete, cOnSecContainer, cSecContainer,
+            tr("Bersihkan log", "Clear log"), 30);
+        btnClearLog.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { clearLog(); }
         });
-        logHead.addView(btnCheckUpdate);
+        logHead.addView(btnClearLog);
         root.addView(logHead);
 
-        logScroll = new ScrollView(this);
-        GradientDrawable logBg = roundedStroke(cLogBg, 20, 1, cOutlineVariant);
-        logScroll.setBackground(logBg);
-        logScroll.setFillViewport(true);
-        logScroll.setVerticalScrollBarEnabled(true);
-        logScroll.setScrollbarFadingEnabled(false);
-        logScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        // Log pakai ListView (baris didaur ulang) supaya tetap ringan saat
+        // isinya ribuan baris; TextView raksasa di ScrollView bikin lag.
+        logList = new ListView(this);
+        logList.setBackground(roundedStroke(cLogBg, 20, 1, cOutlineVariant));
+        logList.setDivider(null);
+        logList.setDividerHeight(0);
+        logList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        logList.setCacheColorHint(Color.TRANSPARENT);
+        logList.setVerticalScrollBarEnabled(true);
+        logList.setScrollbarFadingEnabled(false);
+        logList.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        logList.setSmoothScrollbarEnabled(true);
         GradientDrawable thumb = new GradientDrawable();
         thumb.setColor(cPrimary);
         thumb.setCornerRadius(dp(4));
         thumb.setSize(dp(5), dp(36));
         try { // API 29+; di API lebih lama scrollbar bawaan tetap tampil
-            logScroll.getClass().getMethod("setVerticalScrollbarThumbDrawable",
-                android.graphics.drawable.Drawable.class).invoke(logScroll, thumb);
+            logList.getClass().getMethod("setVerticalScrollbarThumbDrawable",
+                android.graphics.drawable.Drawable.class).invoke(logList, thumb);
         } catch (Exception ignored) {}
-        logScroll.setSmoothScrollingEnabled(true);
-        logScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        logScroll.setNestedScrollingEnabled(true);
-        logScroll.setFocusable(false);
-        logScroll.setMinimumHeight(dp(72));
+        logList.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        logList.setFocusable(false);
+        logList.setMinimumHeight(dp(72));
+        logList.setPadding(dp(4), dp(6), dp(4), dp(6));
+        logList.setClipToPadding(false);
+        logAdapter = new ArrayAdapter<String>(this, 0, logLines) {
+            @Override public int getCount() { return logLines.size(); }
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView t;
+                if (convertView instanceof TextView) {
+                    t = (TextView) convertView;
+                } else {
+                    t = new TextView(MainActivity.this);
+                    t.setTextColor(cLogText);
+                    t.setTextSize(10.5f);
+                    t.setLineSpacing(0, 1.06f);
+                    t.setTypeface(Typeface.MONOSPACE);
+                    t.setPadding(dp(10), dp(2), dp(10), dp(2));
+                    t.setFocusable(false);
+                    t.setClickable(false);
+                    t.setLongClickable(false);
+                    t.setTextIsSelectable(false);
+                    t.setMovementMethod(null);
+                    t.setLayoutParams(new AbsListView.LayoutParams(
+                        AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+                }
+                t.setText(logLines.get(position));
+                return t;
+            }
+        };
+        logList.setAdapter(logAdapter);
         // Sentuhan di panel log hanya menggeser log, tidak pernah halaman.
         // Selama jari menempel, auto-scroll ke bawah DIMATIKAN supaya tidak
-        // melawan geseran jari (penyebab log terasa tidak bisa digeser).
+        // melawan geseran jari.
         View.OnTouchListener logTouch = new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
-                if (logScroll.getParent() != null)
-                    logScroll.getParent().requestDisallowInterceptTouchEvent(true);
                 int a = e.getActionMasked();
                 if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE) {
                     logTouching = true;
-                    logScroll.removeCallbacks(logAutoScroll);
+                    logList.removeCallbacks(logAutoScroll);
                 } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                     logTouching = false;
+                    scheduleLogFlush(0);
                     // Setelah fling berhenti, putuskan lagi ikut bawah atau dijeda.
-                    logScroll.postDelayed(new Runnable() { public void run() {
+                    logList.postDelayed(new Runnable() { public void run() {
                         if (logTouching) return;
                         boolean atBottom = logAtBottom();
                         logStickBottom = atBottom;
-                        if (tvLogState != null) tvLogState.setText(atBottom
-                            ? tr("mengikuti log terbaru","following latest log") : tr("dijeda, geser ke bawah untuk lanjut","paused, scroll down to resume"));
+                        updateLogState(atBottom);
                     }}, 350);
                 }
-                return false; // biarkan ScrollView yang menggeser + fling
+                return false;
             }
         };
-        logScroll.setOnTouchListener(logTouch);
-        logScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
-            public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
+        logList.setOnTouchListener(logTouch);
+        logList.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    logScrolling = false;
+                    scheduleLogFlush(0);
+                } else {
+                    logScrolling = true;
+                    logList.removeCallbacks(logAutoScroll);
+                }
+            }
+            @Override public void onScroll(AbsListView view, int firstVisibleItem,
+                    int visibleItemCount, int totalItemCount) {
+                if (totalItemCount == 0) return;
                 boolean atBottom = logAtBottom();
                 if (atBottom != logStickBottom) {
                     logStickBottom = atBottom;
-                    if (tvLogState != null) tvLogState.setText(atBottom
-                        ? tr("mengikuti log terbaru","following latest log") : tr("dijeda, geser ke bawah untuk lanjut","paused, scroll down to resume"));
+                    updateLogState(atBottom);
                 }
             }
         });
         LinearLayout.LayoutParams lsp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         lsp.setMargins(0, dp(4), 0, 0);
-        logScroll.setLayoutParams(lsp);
-        tvLog = new TextView(this);
-        tvLog.setTextColor(cLogText);
-        tvLog.setTextSize(12);
-        tvLog.setLineSpacing(0, 1.08f);
-        tvLog.setTypeface(Typeface.MONOSPACE);
-        tvLog.setPadding(dp(12), dp(10), dp(12), dp(10));
-        tvLog.setFocusable(false);
-        tvLog.setClickable(false);
-        tvLog.setLongClickable(false);
-        tvLog.setTextIsSelectable(false);
-        tvLog.setMovementMethod(null);
-        tvLog.setOnTouchListener(logTouch);
-        logScroll.addView(tvLog, new ScrollView.LayoutParams(
-            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        root.addView(logScroll);
+        logList.setLayoutParams(lsp);
+        root.addView(logList);
         setContentView(root);
         applySystemBars();
         instance = this;
@@ -630,6 +721,125 @@ public class MainActivity extends Activity {
         pingStats();
         log(tr("RenderLokal v" + VERSION_NAME + " siap. Impor paket ZIP, pilih resolusi dan frame rate, lalu render.",
             "RenderLokal v" + VERSION_NAME + " ready. Import a ZIP package, choose resolution and frame rate, then render."));
+        loadDeviceInfo();
+    }
+
+    /** Deteksi GPU (lewat EGL offscreen) + hardware encoder video/audio, tampil di kartu info & log. */
+    private void loadDeviceInfo() {
+        new Thread(new Runnable() { public void run() {
+            final String gpu = detectGpu();
+            final String enc = detectHardwareEncoders();
+            runOnUiThread(new Runnable() { public void run() {
+                if (tvDevice != null) {
+                    String line1 = tr("GPU: ", "GPU: ") + gpu;
+                    String line2 = tr("Encoder HW: ", "HW encoder: ") + enc;
+                    tvDevice.setText(line1 + "\n" + line2);
+                }
+            }});
+            log(tr("Perangkat - GPU: ", "Device - GPU: ") + gpu
+                + tr(" | Encoder HW: ", " | HW encoder: ") + enc);
+        }}).start();
+    }
+
+    private static String detectGpu() {
+        EGLDisplay dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        if (dpy == null || dpy == EGL14.EGL_NO_DISPLAY) return "?";
+        int[] ver = new int[2];
+        if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) return "?";
+        EGLConfig[] cfgs = new EGLConfig[1];
+        int[] ncfg = new int[1];
+        int[] cfgAttr = {
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_NONE
+        };
+        if (!EGL14.eglChooseConfig(dpy, cfgAttr, 0, cfgs, 0, 1, ncfg, 0) || ncfg[0] == 0) {
+            EGL14.eglTerminate(dpy);
+            return "?";
+        }
+        int[] ctxAttr = { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE };
+        EGLContext ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT, ctxAttr, 0);
+        int[] pbAttr = { EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE };
+        EGLSurface surf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0], pbAttr, 0);
+        if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT || surf == null || surf == EGL14.EGL_NO_SURFACE) {
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx);
+            if (surf != null && surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf);
+            EGL14.eglTerminate(dpy);
+            return "?";
+        }
+        String renderer = "?";
+        String vendor = "";
+        try {
+            if (EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
+                String r = GLES20.glGetString(GLES20.GL_RENDERER);
+                String v = GLES20.glGetString(GLES20.GL_VENDOR);
+                if (r != null && r.length() > 0) renderer = r;
+                if (v != null) vendor = v;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            EGL14.eglDestroySurface(dpy, surf);
+            EGL14.eglDestroyContext(dpy, ctx);
+            EGL14.eglTerminate(dpy);
+        } catch (Throwable ignored) {}
+        if (vendor.length() > 0 && !renderer.toLowerCase(Locale.ROOT).contains(vendor.toLowerCase(Locale.ROOT)))
+            return renderer + " (" + vendor + ")";
+        return renderer;
+    }
+
+    private static boolean isSoftwareCodecName(String name) {
+        if (name == null) return true;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.startsWith("omx.google.") || n.startsWith("c2.android.")
+            || n.contains("ffmpeg") || n.contains(".sw.") || n.contains("software");
+    }
+
+    private static String detectHardwareEncoders() {
+        String avc = null, aac = null, avcFallback = null, aacFallback = null;
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                String[] types = info.getSupportedTypes();
+                boolean hasAvc = false, hasAac = false;
+                for (String t : types) {
+                    if ("video/avc".equalsIgnoreCase(t)) hasAvc = true;
+                    else if ("audio/mp4a-latm".equalsIgnoreCase(t)) hasAac = true;
+                }
+                if (!hasAvc && !hasAac) continue;
+                String name = info.getName();
+                boolean hw;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    // isHardwareAccelerated() baru ada di API 29; dipanggil via refleksi
+                    // karena kompilasi memakai android.jar API 23.
+                    Boolean hwObj = null;
+                    try {
+                        Object r = MediaCodecInfo.class.getMethod("isHardwareAccelerated")
+                            .invoke(info);
+                        if (r instanceof Boolean) hwObj = (Boolean) r;
+                    } catch (Throwable ignored) {}
+                    hw = hwObj != null ? hwObj.booleanValue() : !isSoftwareCodecName(name);
+                } else {
+                    hw = !isSoftwareCodecName(name);
+                }
+                if (hasAvc) {
+                    if (avcFallback == null) avcFallback = name;
+                    if (hw && avc == null) avc = name;
+                }
+                if (hasAac) {
+                    if (aacFallback == null) aacFallback = name;
+                    if (hw && aac == null) aac = name;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (avc == null) avc = avcFallback;
+        if (aac == null) aac = aacFallback;
+        StringBuilder sb = new StringBuilder();
+        sb.append("H.264 ").append(avc != null ? avc : "?");
+        if (aac != null) sb.append(" | AAC ").append(aac);
+        return sb.toString();
     }
 
     private void applySystemBars() {
@@ -862,8 +1072,37 @@ public class MainActivity extends Activity {
         mask.setCornerRadius(dp(radiusDp));
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
     }
+    /** Tombol dengan ikon menempel di kiri tombol; teks tetap center di tombol. */
+    private static class IconLeftButton extends Button {
+        private final Drawable leftIcon;
+        private final int leftPad;
+        IconLeftButton(Context ctx, Drawable icon, int leftPad) {
+            super(ctx);
+            this.leftIcon = icon;
+            this.leftPad = leftPad;
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            if (leftIcon != null) {
+                int top = (getHeight() - leftIcon.getBounds().height()) / 2;
+                canvas.save();
+                canvas.translate(leftPad, top);
+                leftIcon.draw(canvas);
+                canvas.restore();
+            }
+            super.onDraw(canvas);
+        }
+    }
     private Button materialBtn(String s, int iconRes, int bg, int fg, boolean outlined, int heightDp) {
-        Button btn = new Button(this);
+        Button btn;
+        if (iconRes != 0) {
+            Drawable ic = getResources().getDrawable(iconRes).mutate();
+            ic.setTint(fg);
+            int sz = dp(18);
+            ic.setBounds(0, 0, sz, sz);
+            btn = new IconLeftButton(this, ic, dp(12));
+        } else {
+            btn = new Button(this);
+        }
         btn.setText(s);
         btn.setTextSize(15);
         btn.setTextColor(fg);
@@ -878,14 +1117,6 @@ public class MainActivity extends Activity {
         btn.setBackground(ripple(outlined ? Color.TRANSPARENT : bg,
             withAlpha(fg, 0.16f), 999, outlined ? 1 : 0, outlined ? cOutline : 0));
         btn.setPadding(dp(12), 0, dp(12), 0);
-        if (iconRes != 0) {
-            Drawable ic = getResources().getDrawable(iconRes).mutate();
-            ic.setTint(fg);
-            int sz = dp(18);
-            ic.setBounds(0, 0, sz, sz);
-            btn.setCompoundDrawables(ic, null, null, null);
-            btn.setCompoundDrawablePadding(dp(7));
-        }
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp));
         p.setMargins(0, dp(8), 0, 0);
@@ -919,38 +1150,119 @@ public class MainActivity extends Activity {
         ld.setLayerInset(1, 0, 0, dp(10), 0);
         return ld;
     }
-    private Spinner spinner(String[] items) {
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> a = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items) {
-            @Override public View getView(int pos, View convert, android.view.ViewGroup parent) {
-                View v = super.getView(pos, convert, parent);
-                TextView t = (TextView) v;
-                t.setTextColor(cText);
-                t.setBackgroundColor(Color.TRANSPARENT);
-                t.setTextSize(14);
-                t.setSingleLine(true);
-                t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                t.setPadding(dp(12), 0, dp(34), 0);
-                t.setGravity(Gravity.CENTER_VERTICAL);
-                return v;
+    private Drawable tinted(int res, int tint, int sizeDp) {
+        Drawable d = getResources().getDrawable(res).mutate();
+        d.setTint(tint);
+        int sz = dp(sizeDp);
+        d.setBounds(0, 0, sz, sz);
+        return d;
+    }
+
+    /** Pengganti Spinner: field pilihan + menu dialog dengan warna Material You sendiri,
+     *  jadi tidak ada bocoran warna aksen default tema platform (pink/hijau). */
+    private class SelectField extends TextView {
+        final String title;
+        final String[] items;
+        int selected = 0;
+        OnSelectedListener listener;
+
+        SelectField(String title, String[] items) {
+            super(MainActivity.this);
+            this.title = title;
+            this.items = items;
+            setTextSize(14);
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            setTextColor(cText);
+            setSingleLine(true);
+            setEllipsize(android.text.TextUtils.TruncateAt.END);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(dp(12), 0, dp(36), 0);
+            setBackground(selectBg());
+            setClickable(true);
+            setFocusable(true);
+            setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    if (isEnabled()) showSelectMenu(SelectField.this);
+                }
+            });
+            refreshText();
+        }
+        void setSelection(int pos) { setSelection(pos, true); }
+        void setSelection(int pos, boolean notify) {
+            if (items.length == 0) return;
+            pos = Math.max(0, Math.min(items.length - 1, pos));
+            boolean changed = pos != selected;
+            selected = pos;
+            refreshText();
+            if (changed && notify && listener != null) listener.onSelected(pos);
+        }
+        int getSelectedItemPosition() { return selected; }
+        void setOnItemSelectedListener(OnSelectedListener l) { listener = l; }
+        void refreshText() {
+            setText(items.length > 0 ? items[selected] : "");
+        }
+    }
+
+    private void showSelectMenu(final SelectField field) {
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(rounded(cContainerHigh, 28));
+        box.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        TextView head = new TextView(this);
+        head.setText(field.title);
+        head.setTextSize(12);
+        head.setLetterSpacing(0.04f);
+        head.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        head.setTextColor(cMuted);
+        head.setPadding(dp(16), dp(10), dp(16), dp(8));
+        box.addView(head, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        for (int i = 0; i < field.items.length; i++) {
+            final int idx = i;
+            final boolean sel = i == field.selected;
+            TextView row = new TextView(this);
+            row.setText(field.items[i]);
+            row.setTextSize(15);
+            row.setTextColor(sel ? cOnPrimaryContainer : cText);
+            row.setTypeface(Typeface.create("sans-serif-medium",
+                sel ? Typeface.BOLD : Typeface.NORMAL));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(13), dp(16), dp(13));
+            row.setBackground(ripple(sel ? cPrimaryContainer : Color.TRANSPARENT,
+                withAlpha(sel ? cOnPrimaryContainer : cText, 0.12f), 18, 0, 0));
+            if (sel) {
+                row.setCompoundDrawablesRelative(null, null,
+                    tinted(R.drawable.ic_check, cOnPrimaryContainer, 18), null);
+                row.setCompoundDrawablePadding(dp(10));
             }
-            @Override public View getDropDownView(int pos, View convert, android.view.ViewGroup parent) {
-                View v = super.getDropDownView(pos, convert, parent);
-                TextView t = (TextView) v;
-                t.setTextColor(cText);
-                t.setBackgroundColor(Color.TRANSPARENT);
-                t.setTextSize(15);
-                t.setPadding(dp(16), dp(14), dp(16), dp(14));
-                return v;
-            }
-        };
-        sp.setAdapter(a);
-        sp.setBackground(selectBg());
-        sp.setPopupBackgroundDrawable(rounded(cContainerHigh, 16));
-        sp.setMinimumHeight(dp(42));
-        sp.setPadding(0, 0, 0, 0);
-        return sp;
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    d.dismiss();
+                    field.setSelection(idx);
+                }
+            });
+            box.addView(row, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        d.setContentView(box);
+        Window win = d.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams();
+            lp.copyFrom(win.getAttributes());
+            lp.width = Math.min(dp(360),
+                getResources().getDisplayMetrics().widthPixels - dp(40));
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.CENTER;
+            lp.dimAmount = 0.45f;
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            win.setAttributes(lp);
+        }
+        d.show();
     }
     private void setBtnEnabled(View btn, boolean on) {
         if (btn == null) return;
@@ -958,11 +1270,29 @@ public class MainActivity extends Activity {
         btn.setAlpha(on ? 1f : 0.42f);
     }
     private boolean logAtBottom() {
-        if (logScroll == null || tvLog == null) return true;
-        int contentH = tvLog.getHeight();
-        int viewH = logScroll.getHeight() - logScroll.getPaddingTop() - logScroll.getPaddingBottom();
-        if (contentH <= viewH) return true;
-        return logScroll.getScrollY() >= contentH - viewH - dp(24);
+        if (logList == null || logAdapter == null) return true;
+        int n = logAdapter.getCount();
+        if (n == 0) return true;
+        int last = logList.getLastVisiblePosition();
+        if (last < 0) return true;
+        return last >= n - 1;
+    }
+    private void clearLog() {
+        synchronized (pendingLog) {
+            pendingLog.clear();
+            logFlushScheduled = false;
+            logHandler.removeCallbacks(logFlush);
+        }
+        logLines.clear();
+        if (logAdapter != null) logAdapter.notifyDataSetChanged();
+        if (logList != null) logList.setSelection(0);
+        logStickBottom = true;
+        updateLogState(true);
+    }
+    private void updateLogState(boolean atBottom) {
+        if (tvLogState != null) tvLogState.setText(atBottom
+            ? tr("mengikuti log terbaru", "following latest log")
+            : tr("dijeda, geser ke bawah untuk lanjut", "paused, scroll down to resume"));
     }
 
     private void setUiRendering(final boolean on) {
@@ -984,16 +1314,9 @@ public class MainActivity extends Activity {
     private void log(final String msg) {
         final String line = "[" + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "] " + msg;
         synchronized (logBuf) { logBuf.append(line).append('\n'); if (logBuf.length() > 300000) logBuf.delete(0, logBuf.length() - 200000); }
-        runOnUiThread(new Runnable() { public void run() {
-            if (tvLog != null && logScroll != null) {
-                tvLog.append(line + "\n");
-                if (logStickBottom && !logTouching) {
-                    // Scroll internal panel saja; dibatalkan begitu jari menyentuh log.
-                    logScroll.removeCallbacks(logAutoScroll);
-                    logScroll.postDelayed(logAutoScroll, 30);
-                }
-            }
-        }});
+        // Batch beberapa baris log lalu update UI sekaligus supaya hemat & tidak lag.
+        synchronized (pendingLog) { pendingLog.add(line); }
+        scheduleLogFlush(30);
     }
     private void logError(String where, Exception e) {
         StringWriter sw = new StringWriter();
