@@ -1,0 +1,64 @@
+name: Build dan Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Tandai sebagai pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baca versi dari AndroidManifest.xml
+        id: ver
+        run: |
+          VERSION=$(grep -oP 'android:versionName="\K[^"]+' AndroidManifest.xml)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Pasang alat build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt apksigner zipalign dalvik-exchange libandroid-23-java
+
+      - name: Build APK
+        run: bash build.sh
+
+      - name: Tanda tangani dengan keystore rilis
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Secret KEYSTORE_BASE64, KEYSTORE_PASSWORD, dan KEY_ALIAS wajib diisi."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          apksigner sign --ks "$RUNNER_TEMP/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out "RenderLokal-v$VERSION.apk" build/aligned.apk
+          apksigner verify "RenderLokal-v$VERSION.apk"
+          sha256sum "RenderLokal-v$VERSION.apk" > "RenderLokal-v$VERSION.apk.sha256"
+
+      - name: Buat GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          gh release create "v$VERSION" \
+            "RenderLokal-v$VERSION.apk" "RenderLokal-v$VERSION.apk.sha256" \
+            --title "RenderLokal v$VERSION" --target "$GITHUB_SHA" \
+            --generate-notes --prerelease="$PRERELEASE"
