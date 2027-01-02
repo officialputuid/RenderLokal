@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
     private JSONObject pkgManifest;
     private final StringBuilder logBuf = new StringBuilder();
     private static final int REQ_ZIP = 42;
-    private WebView web3d;
+    private RenderWebView web3d;
     private final JsBridge bridge3d = new JsBridge();
     private volatile CountDownLatch latch3d;
     private volatile String frame3dData, error3d;
@@ -462,7 +462,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pfLp.setMargins(0, dp(6), 0, 0);
         previewFrame.setLayoutParams(pfLp);
-        web3d = new WebView(this);
+        web3d = new RenderWebView(this);
         web3d.setBackground(rounded(cLogBg, 14));
         web3d.setClipToOutline(true);
         setupWeb3d();
@@ -1031,10 +1031,46 @@ public class MainActivity extends Activity {
             d.show();
         }});
     }
+    @Override protected void onPause() {
+        super.onPause();
+        // WebView Chromium men-throttle/menghentikan timer, rAF, dan WebGL
+        // saat window aplikasi tidak terlihat (user tekan Home / pindah app).
+        // Selama render berjalan, paksa WebView tetap aktif di background.
+        if (rendering && web3d != null) {
+            try { web3d.resumeTimers(); } catch (Exception ignored) {}
+            web3d.setRenderActive(true);
+        }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (web3d != null) {
+            try { web3d.resumeTimers(); } catch (Exception ignored) {}
+        }
+    }
     @Override protected void onDestroy() {
         if (web3d != null) { try { web3d.stopLoading(); web3d.destroy(); } catch (Exception ignored) {} }
         if (instance == this) instance = null;
         super.onDestroy();
+    }
+
+    /** WebView yang tetap dianggap visible selama render agar JS timer/rAF/WebGL
+     *  tidak di-pause Chromium ketika aplikasi masuk background. */
+    private static class RenderWebView extends WebView {
+        private boolean renderActive = false;
+        RenderWebView(Context ctx) { super(ctx); }
+        void setRenderActive(boolean active) {
+            renderActive = active;
+            if (active) {
+                try { resumeTimers(); } catch (Exception ignored) {}
+                // Pastikan Chromium melihat window visible walau activity sudah di background.
+                super.onWindowVisibilityChanged(View.VISIBLE);
+            } else {
+                super.onWindowVisibilityChanged(getWindowVisibility());
+            }
+        }
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(renderActive ? View.VISIBLE : visibility);
+        }
     }
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
     private TextView tv(String s, int sp, int color, boolean bold) {
@@ -1298,6 +1334,9 @@ public class MainActivity extends Activity {
     private void setUiRendering(final boolean on) {
         runOnUiThread(new Runnable() { public void run() {
             rendering = on;
+            if (web3d != null) {
+                web3d.setRenderActive(on);
+            }
             spRes.setEnabled(!on); spRes.setAlpha(on ? 0.5f : 1f);
             spFps.setEnabled(!on); spFps.setAlpha(on ? 0.5f : 1f);
             setBtnEnabled(btnImport, !on);
